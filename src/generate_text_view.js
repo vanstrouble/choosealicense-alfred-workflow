@@ -1,145 +1,126 @@
 ObjC.import("Foundation");
-ObjC.import("stdlib");
 
-// Cache configuration - initialized once globally
 const ENV = $.NSProcessInfo.processInfo.environment;
 const WORKFLOW_CACHE = ObjC.unwrap(ENV.objectForKey("alfred_workflow_cache"));
 const CACHE_DIR = WORKFLOW_CACHE || "/tmp/alfred-choosealicense-cache";
-const FILE_MANAGER = $.NSFileManager.defaultManager;
 const CACHE_FILE = `${CACHE_DIR}/used-licenses.json`;
 
+// Labels as shown on choosealicense.com; anything unknown falls back to sentence case
+const LABELS = {
+    "modifications": "Modification",
+    "include-copyright": "License and copyright notice",
+    "include-copyright--source": "License and copyright notice (source)",
+    "document-changes": "State changes",
+    "disclose-source": "Disclose source",
+    "network-use-disclose": "Network use is distribution",
+    "same-license": "Same license",
+    "same-license--file": "Same license (file)",
+    "same-license--library": "Same license (library)",
+};
+
+const PLACEHOLDER = /\[fullname\]|<name of author>|\[name of copyright owner\]/;
+
 /**
- * Reads and parses JSON from cache file
- * @param {string} cacheFile - Cache file path
- * @returns {Object[]|null} Parsed cache array or null
+ * Reads the license from the cache (process_license.js has already filled it)
+ * @param {string} licenseKey - License key
+ * @returns {Object|null} License object or null
  */
-function readCache(cacheFile) {
+function getLicense(licenseKey) {
     try {
-        const data = $.NSData.dataWithContentsOfFile(cacheFile);
+        const data = $.NSData.dataWithContentsOfFile(CACHE_FILE);
         if (!data) return null;
-
-        const jsonString = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js;
-        const cache = JSON.parse(jsonString);
-
-        return Array.isArray(cache) ? cache : null;
+        const json = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js;
+        const cache = JSON.parse(json);
+        return Array.isArray(cache) ? cache.find(l => l.key === licenseKey) || null : null;
     } catch (e) {
         return null;
     }
 }
 
 /**
- * Gets a license from cache (without API fallback)
- * @param {string} licenseKey - License key to retrieve
- * @param {string} cacheFile - Cache file path
- * @returns {Object|null} License object or null
+ * "commercial-use" -> "Commercial use"
+ * @param {string} rule - Rule slug
+ * @returns {string} Human label
  */
-function getLicense(licenseKey, cacheFile) {
-    const cache = readCache(cacheFile) || [];
-    return cache.find(license => license.key === licenseKey) || null;
+function label(rule) {
+    if (LABELS[rule]) return LABELS[rule];
+    const text = rule.replace(/-/g, " ");
+    return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**
- * Capitalizes each word in a string
- * @param {string} text - Text with hyphens
- * @returns {string} Capitalized text
+ * Builds a three-column Markdown table (Alfred 6 renders tables)
+ * @param {Object} license - License object
+ * @returns {string} Markdown table
  */
-function capitalizeWords(text) {
-    return text
-        .replace(/-/g, " ")
-        .split(" ")
-        .map(word => word.charAt(0).toUpperCase() + word.slice(1))
-        .join(" ");
-}
+function rulesTable(license) {
+    const columns = [
+        ["🟢 Permissions", license.permissions],
+        ["🔵 Conditions", license.conditions],
+        ["🔴 Limitations", license.limitations],
+    ].map(([title, items]) => ({
+        title,
+        cells: items?.length ? items.map(label) : ["—"],
+    }));
 
-/**
- * Formats array items as bullet list with each word capitalized
- * @param {string[]} items - Array of items
- * @returns {string} Formatted bullet list
- */
-function formatList(items) {
-    if (!items || items.length === 0) return "";
+    const rows = Math.max(...columns.map(c => c.cells.length));
+    const lines = [
+        `| ${columns.map(c => c.title).join(" | ")} |`,
+        `|${columns.map(() => "---").join("|")}|`,
+    ];
 
-    // Pre-allocate array for better performance
-    const formatted = new Array(items.length);
-
-    for (let i = 0; i < items.length; i++) {
-        formatted[i] = `- ${capitalizeWords(items[i])}`;
+    for (let i = 0; i < rows; i++) {
+        lines.push(`| ${columns.map(c => c.cells[i] || " ").join(" | ")} |`);
     }
 
-    return formatted.join("\n");
+    return lines.join("\n");
 }
 
 /**
  * Generates Markdown from license data
  * @param {Object} license - License object from cache
  * @param {string} body - Processed license body text
+ * @param {string} author - Configured author (may be empty)
  * @returns {string} Markdown formatted string
  */
-function generateMarkdown(license, body) {
-    const sections = [];
+function generateMarkdown(license, body, author) {
+    const sections = [`# ${license.name}`];
 
-    // Title
-    sections.push(`# ${license.name}\n`);
+    const meta = [`\`${license.spdx_id}\``];
+    if (license.featured) meta.push("Featured");
+    if (license.html_url) meta.push(`[choosealicense.com](${license.html_url})`);
+    sections.push(meta.join("  ·  "));
 
-    // Description
-    if (license.description) {
-        sections.push(`**Description**\n\n${license.description}\n`);
+    if (license.description) sections.push(`> ${license.description}`);
+
+    sections.push(rulesTable(license));
+
+    if (author) {
+        sections.push(`**Copyright holder**  ·  ${author}  ·  ${new Date().getFullYear()}`);
+    } else if (PLACEHOLDER.test(body)) {
+        sections.push("> ⚠️ No `author` configured: the placeholder was left as is.");
     }
 
-    // Permissions
-    if (license.permissions?.length > 0) {
-        sections.push(`🟢 **Permissions**\n\n${formatList(license.permissions)}\n`);
-    }
+    sections.push(`**License text**\n\n\`\`\`\n${body}\n\`\`\``);
 
-    // Conditions
-    if (license.conditions?.length > 0) {
-        sections.push(`🔵 **Conditions**\n\n${formatList(license.conditions)}\n`);
-    }
-
-    // Limitations
-    if (license.limitations?.length > 0) {
-        sections.push(`🔴 **Limitations**\n\n${formatList(license.limitations)}\n`);
-    }
-
-    // License body
-    sections.push(`**License Text**\n\n\`\`\`\n${body}\n\`\`\`\n`);
-
-    // Footer
-    if (license.html_url) {
-        sections.push(`---\n\n[View on ChooseALicense.com](${license.html_url})`);
-    }
-
-    return sections.join("\n");
+    return sections.join("\n\n");
 }
 
 /**
  * Main entry point for Alfred Run Script
- * @param {string[]} argv - Command line arguments (processed license body)
+ * @param {string[]} argv - Processed license body
  * @returns {string} Markdown formatted output
  */
 function run(argv) {
     const body = argv[0] || "";
+    if (!body) return "# Error\n\nNo license body provided.";
 
-    if (!body) {
-        return "# Error\n\nNo license body provided.";
-    }
-
-    // Get license key from Alfred variable
     const licenseKey = ObjC.unwrap(ENV.objectForKey("key_license"));
+    if (!licenseKey) return "# Error\n\nNo license key found in workflow variables.";
 
-    if (!licenseKey) {
-        return "# Error\n\nNo license key found in workflow variables.";
-    }
+    const license = getLicense(licenseKey);
+    if (!license) return `# Error\n\nLicense "${licenseKey}" not found in cache.`;
 
-    // Get license from cache
-    const license = getLicense(licenseKey, CACHE_FILE);
-
-    if (!license) {
-        return `# Error\n\nLicense "${licenseKey}" not found in cache.`;
-    }
-
-    // Generate markdown
-    const markdown = generateMarkdown(license, body);
-
-    return markdown;
+    const author = ObjC.unwrap(ENV.objectForKey("author"));
+    return generateMarkdown(license, body, author);
 }
