@@ -132,31 +132,13 @@ function processLicense(license, author) {
 }
 
 /**
- * Checks if cache file exists and is fresh
- * @param {string} cacheFile - Cache file path
- * @param {Object} fileManager - NSFileManager instance
- * @returns {boolean} True if cache is fresh
+ * Checks if a cached license entry is still fresh (per entry, not per file:
+ * writing any license to the file would otherwise refresh all of them)
+ * @param {Object} entry - Cached license object
+ * @returns {boolean} True if entry is fresh
  */
-function isCacheFresh(cacheFile, fileManager) {
-    if (!fileManager.fileExistsAtPath(cacheFile)) return false;
-
-    try {
-        const attrs = fileManager.attributesOfItemAtPathError(cacheFile, $());
-        if (!attrs) return false;
-
-        const modDate = attrs.objectForKey($.NSFileModificationDate);
-        if (!modDate) return false;
-
-        // Calculate expiry date once instead of time intervals
-        const expiryDate = modDate.dateByAddingTimeInterval(CACHE_EXPIRY);
-        const now = $.NSDate.date;
-
-        // Simple comparison: is current time before expiry?
-        return now.compare(expiryDate) === $.NSOrderedAscending;
-    } catch (e) {
-        // If we can't read file attributes, consider cache stale
-        return false;
-    }
+function isEntryFresh(entry) {
+    return Boolean(entry && entry._cached_at && Date.now() / 1000 - entry._cached_at < CACHE_EXPIRY);
 }
 
 /**
@@ -206,10 +188,13 @@ function writeCache(cacheFile, cacheData) {
 function fetchLicense(licenseKey) {
     try {
         const task = $.NSTask.alloc.init;
-        task.setLaunchPath("/bin/sh");
+        task.setLaunchPath("/usr/bin/curl");
         task.setArguments([
-            "-c",
-            `curl -s --max-time ${CURL_TIMEOUT} -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "${GITHUB_LICENSE_API_URL}/${licenseKey}"`,
+            "-sf",
+            "--max-time", `${CURL_TIMEOUT}`,
+            "-H", "Accept: application/vnd.github+json",
+            "-H", "X-GitHub-Api-Version: 2022-11-28",
+            `${GITHUB_LICENSE_API_URL}/${licenseKey}`,
         ]);
 
         const pipe = $.NSPipe.pipe;
@@ -240,41 +225,20 @@ function fetchLicense(licenseKey) {
  * Gets a license from cache or fetches from API
  * @param {string} licenseKey - License key to retrieve
  * @param {string} cacheFile - Cache file path
- * @param {Object} fileManager - NSFileManager instance
  * @returns {Object|null} License object or null
  */
-function getLicense(licenseKey, cacheFile, fileManager) {
-    // Check if cache is fresh
-    if (isCacheFresh(cacheFile, fileManager)) {
-        // Read cache and search for specific license
-        const cache = readCache(cacheFile) || [];
-        const cachedLicense = cache.find(license => license.key === licenseKey);
-        if (cachedLicense) {
-            return cachedLicense;
-        }
-    }
+function getLicense(licenseKey, cacheFile) {
+    const cache = readCache(cacheFile) || [];
+    const cached = cache.find(l => l.key === licenseKey);
+    if (isEntryFresh(cached)) return cached;
 
-    // Cache not fresh, expired, or license not found
-    // Fetch from API
     const license = fetchLicense(licenseKey);
+    if (!license || !license.key) return null;
 
-    if (license && license.key) {
-        // Read existing cache (even if stale, preserve other licenses)
-        let cache = readCache(cacheFile) || [];
+    license._cached_at = Math.floor(Date.now() / 1000);
+    writeCache(cacheFile, [...cache.filter(l => l.key !== licenseKey), license]);
 
-        // Remove old version if exists
-        cache = cache.filter(l => l.key !== licenseKey);
-
-        // Add fresh license
-        cache.push(license);
-
-        // Write updated cache
-        writeCache(cacheFile, cache);
-
-        return license;
-    }
-
-    return null;
+    return license;
 }
 
 /**
@@ -285,14 +249,15 @@ function getLicense(licenseKey, cacheFile, fileManager) {
 function run(argv) {
     const licenseKey = argv[0]?.trim();
 
-    if (!licenseKey) {
+    if (!licenseKey || !/^[a-z0-9.-]+$/.test(licenseKey)) {
         return JSON.stringify({
-            error: "No license key provided",
+            error: "No valid license key provided",
         });
     }
 
-    // Get author from Alfred workflow variable
+    // Variables set by the Script Filter (action) and the workflow configuration (author)
     const author = ObjC.unwrap(ENV.objectForKey("author"));
+    const action = ObjC.unwrap(ENV.objectForKey("action")) || "copy";
 
     // Create cache directory if it doesn't exist
     FILE_MANAGER.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(
@@ -303,13 +268,16 @@ function run(argv) {
     );
 
     // Get license from cache or API
-    const license = getLicense(licenseKey, CACHE_FILE, FILE_MANAGER);
+    const license = getLicense(licenseKey, CACHE_FILE);
 
     if (!license) {
         return JSON.stringify({
             error: `Failed to fetch license: ${licenseKey}`,
         });
     }
+
+    // Short action: just the SPDX header, no need to process the body
+    if (action === "spdx") return `SPDX-License-Identifier: ${license.spdx_id}`;
 
     // Process license body with author and year
     const processedBody = processLicense(license, author);
