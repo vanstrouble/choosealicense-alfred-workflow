@@ -17,6 +17,7 @@ Keyword: `lic [query]`
 | <kbd>↩</kbd> | Copy license text |
 | <kbd>⌘</kbd><kbd>↩</kbd> | Paste into the frontmost app |
 | <kbd>⌥</kbd><kbd>↩</kbd> | View in Text Viewer |
+| <kbd>⌃</kbd><kbd>↩</kbd> | Copy SPDX Identifier |
 | <kbd>⇧</kbd> or <kbd>⌘</kbd><kbd>Y</kbd> | Preview on choosealicense.com |
 
 ## Configuration
