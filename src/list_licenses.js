@@ -235,7 +235,7 @@ function makeItems(licenses) {
                 variables: vars(license, "view"),
             },
             ctrl: {
-                subtitle: `⌃ Copy the SPDX header: SPDX-License-Identifier: ${license.spdx_id}`,
+                subtitle: `⌃ Copy the SPDX identifier: ${license.spdx_id}`,
                 variables: vars(license, "spdx"),
             },
         },

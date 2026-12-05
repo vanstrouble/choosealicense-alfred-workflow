@@ -276,8 +276,8 @@ function run(argv) {
         });
     }
 
-    // Short action: just the SPDX header, no need to process the body
-    if (action === "spdx") return `SPDX-License-Identifier: ${license.spdx_id}`;
+    // Short action: just the SPDX identifier, no need to process the body
+    if (action === "spdx") return license.spdx_id;
 
     // Process license body with author and year
     const processedBody = processLicense(license, author);
